@@ -1,3 +1,9 @@
+
+/**
+ * Leadstart Translate — Cloudflare Language Worker
+ * Includes temporary, secret-safe diagnostic logging.
+ */
+
 const ROOT_TOKEN_BINDINGS = Object.freeze({
   "leadstart.org": "LEADSTART_TOKEN_ORG",
   "leadstart.media": "LEADSTART_TOKEN_MEDIA",
@@ -61,14 +67,13 @@ export default {
     const incoming = new URL(request.url);
     const route = languageRoute(incoming.hostname);
 
-    // Leave unrelated subdomains unchanged.
     if (!route) {
       return fetch(request);
     }
 
-    // Admin, API and authentication requests use the primary host.
     if (isPrivateAdminPath(incoming.pathname)) {
       const destination = new URL(incoming.toString());
+
       destination.hostname = route.root;
       destination.protocol = "https:";
       destination.port = "";
@@ -76,13 +81,25 @@ export default {
       return Response.redirect(destination.toString(), 307);
     }
 
-    // Each WordPress installation has a separate shared secret.
-    // Also accept the original .org secret name.
     const token = env[route.binding] || (
       route.root === "leadstart.org"
         ? env.LEADSTART_TOKEN
         : undefined
     );
+
+    // TEMPORARY DIAGNOSTICS
+    // Logs only whether a binding exists, never its value.
+    console.log("LST routing diagnostic", {
+      hostname: incoming.hostname,
+      root: route.root,
+      binding: route.binding,
+      primaryBindingAvailable:
+        typeof env[route.binding] === "string" &&
+        env[route.binding].length > 0,
+      legacyBindingAvailable:
+        typeof env.LEADSTART_TOKEN === "string" &&
+        env.LEADSTART_TOKEN.length > 0,
+    });
 
     if (typeof token !== "string" || !token) {
       return plain(
@@ -91,15 +108,16 @@ export default {
       );
     }
 
-    // Fetch the actual WordPress site, not the language subdomain.
+    // Forward to the primary WordPress domain.
     const origin = new URL(incoming.toString());
+
     origin.hostname = route.root;
     origin.protocol = "https:";
     origin.port = "";
 
     const headers = new Headers(request.headers);
 
-    // Strip client-supplied language and authentication signals.
+    // Remove untrusted client-supplied language headers.
     for (const header of [...headers.keys()]) {
       if (
         /^x-(?:lst|leadstart)-/i.test(header) ||
@@ -111,7 +129,7 @@ export default {
 
     headers.delete("host");
 
-    // These are the names expected by the LST WordPress router.
+    // Header names expected by Leadstart Translate.
     headers.set("X-LST-Lang", route.lang);
     headers.set("X-LST-Edge-Token", token);
     headers.set("Cache-Control", "no-cache");
@@ -124,6 +142,9 @@ export default {
           ? undefined
           : request.body,
       redirect: "manual",
+      ...(request.method === "GET" || request.method === "HEAD"
+        ? {}
+        : { duplex: "half" }),
     });
 
     let upstream;
@@ -143,10 +164,18 @@ export default {
 
     responseHeaders.set("X-LST-Worker", "signed-subdomain-v1");
     responseHeaders.set("X-LST-Worker-Lang", route.lang);
-    responseHeaders.set("Cache-Control", "private, no-store, max-age=0");
+
+    // Required by the WordPress plugin's health_check().
+    responseHeaders.set("X-LST-Language", route.lang);
+
+    responseHeaders.set(
+      "Cache-Control",
+      "private, no-store, max-age=0"
+    );
+
     responseHeaders.append("Vary", "X-LST-Lang");
 
-    // Preserve the translated hostname during legitimate redirects.
+    // Handle redirects without losing the translated hostname.
     if (upstream.status >= 300 && upstream.status < 400) {
       const location = upstream.headers.get("Location");
 
@@ -154,7 +183,6 @@ export default {
         const target = new URL(location, origin);
 
         if (target.hostname.toLowerCase() === route.root) {
-          // Detect canonical redirects that would hide routing failures.
           if (
             target.pathname === origin.pathname &&
             target.search === origin.search
@@ -182,14 +210,3 @@ export default {
     });
   },
 };
-console.log("LST routing diagnostic", {
-  hostname: incoming.hostname,
-  root: route.root,
-  binding: route.binding,
-  primaryBindingAvailable:
-    typeof env[route.binding] === "string" &&
-    env[route.binding].length > 0,
-  legacyBindingAvailable:
-    typeof env.LEADSTART_TOKEN === "string" &&
-    env.LEADSTART_TOKEN.length > 0
-});
