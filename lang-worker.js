@@ -182,3 +182,14 @@ export default {
     });
   },
 };
+console.log("LST routing diagnostic", {
+  hostname: incoming.hostname,
+  root: route.root,
+  binding: route.binding,
+  primaryBindingAvailable:
+    typeof env[route.binding] === "string" &&
+    env[route.binding].length > 0,
+  legacyBindingAvailable:
+    typeof env.LEADSTART_TOKEN === "string" &&
+    env.LEADSTART_TOKEN.length > 0
+});
